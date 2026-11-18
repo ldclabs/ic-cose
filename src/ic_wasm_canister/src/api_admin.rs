@@ -750,7 +750,7 @@ async fn batch_topup_results(
     if amount <= threshold {
         return Err("topup_amount must exceed topup_threshold".to_string());
     }
-    if canisters.is_empty() {
+    if canisters.is_empty() && prev.is_none() {
         return Err("no canister deployed".to_string());
     }
     if canisters.len() > 100 {
@@ -811,25 +811,38 @@ async fn batch_topup_results(
     }
 
     for indexes in needs_topup.chunks(BATCH_CONCURRENCY) {
-        let deposits = futures::future::join_all(indexes.iter().map(|index| {
-            let canister = results[*index].canister;
-            async move {
-                let arg = mgt::CanisterStatusArgs {
-                    canister_id: canister,
-                };
-                (canister, mgt::deposit_cycles(&arg, amount).await)
-            }
-        }))
+        let deposits = futures::future::join_all(
+            indexes
+                .iter()
+                .map(|index| deposit_topup(results[*index].canister, amount)),
+        )
         .await;
-        for (index, (canister, outcome)) in indexes.iter().zip(deposits) {
-            debug_assert_eq!(results[*index].canister, canister);
+        for (index, outcome) in indexes.iter().zip(deposits) {
             match outcome {
                 Ok(()) => results[*index].deposited = amount,
-                Err(err) => results[*index].error = Some(bounded_error(format_error(err))),
+                Err(err) => results[*index].error = Some(bounded_error(err)),
             }
         }
     }
     Ok(results)
+}
+
+async fn deposit_topup(canister: Principal, amount: u128) -> Result<(), String> {
+    // Ownership may have changed while fetching balances. Hold the target
+    // lock through the transfer so handoff and forget serialize with it.
+    if store::state::deployed(&canister).is_none() {
+        return Err("canister is no longer managed".to_string());
+    }
+    let now_ms = ic_cdk::api::time() / MILLISECONDS;
+    let _lock = OperationGuard::acquire(canister, ByteArray::from([0xfb; 32]), now_ms, now_ms)?;
+    mgt::deposit_cycles(
+        &mgt::DepositCyclesArgs {
+            canister_id: canister,
+        },
+        amount,
+    )
+    .await
+    .map_err(format_error)
 }
 
 #[ic_cdk::update(guard = "is_controller_or_manager")]

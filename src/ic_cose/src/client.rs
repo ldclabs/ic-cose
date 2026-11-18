@@ -36,9 +36,14 @@ impl Client {
     }
 }
 
+#[async_trait]
 impl CoseSDK for Client {
     fn canister(&self) -> &Principal {
         &self.canister
+    }
+
+    async fn namespace_top_up(&self, _namespace: &str, _cycles: u128) -> Result<u128, String> {
+        Err("ingress cannot attach cycles; call namespace_top_up from a wallet or canister".into())
     }
 }
 
@@ -159,7 +164,26 @@ pub trait CoseSDK: CanisterCaller + Sized {
         prev: Option<&str>,
         take: Option<u32>,
     ) -> Result<Vec<NamespaceInfo>, String> {
-        update(self, "admin_list_namespace", (prev, take)).await
+        query(self, "admin_list_namespace", (prev, take)).await
+    }
+
+    /// Restores managers to a namespace that has none. Requires controller privileges.
+    async fn admin_recover_namespace_managers(
+        &self,
+        namespace: &str,
+        managers: &BTreeSet<Principal>,
+    ) -> Result<(), String> {
+        update(
+            self,
+            "admin_recover_namespace_managers",
+            (namespace, managers),
+        )
+        .await
+    }
+
+    /// Clears the canister's low-memory flag. Requires controller privileges.
+    async fn admin_clear_low_wasm_memory(&self) -> Result<(), String> {
+        update(self, "admin_clear_low_wasm_memory", ()).await
     }
 
     async fn ecdsa_public_key(
@@ -206,13 +230,13 @@ pub trait CoseSDK: CanisterCaller + Sized {
     }
 
     async fn get_cose_encrypted_key(&self, path: &SettingPath) -> Result<ByteArray<32>, String> {
+        let subject = path
+            .subject
+            .ok_or_else(|| "subject is required for get_cose_encrypted_key".to_string())?;
         let nonce: [u8; 12] = rand_bytes();
         let secret: [u8; 32] = rand_bytes();
         let secret = StaticSecret::from(secret);
         let public = PublicKey::from(&secret);
-        let subject = path
-            .subject
-            .ok_or_else(|| "subject is required for get_cose_encrypted_key".to_string())?;
         let res = self
             .ecdh_cose_encrypted_key(
                 path,
@@ -224,8 +248,7 @@ pub trait CoseSDK: CanisterCaller + Sized {
             .await?;
 
         let (shared_secret, _) = try_ecdh_x25519(secret.to_bytes(), *res.public_key)?;
-        let add = subject.as_slice();
-        let kek = cose_decrypt0(&res.payload, &shared_secret.to_bytes(), add)?;
+        let kek = cose_decrypt0(&res.payload, &shared_secret.to_bytes(), subject.as_slice())?;
         let key =
             CoseKey::from_slice(&kek).map_err(|err| format!("invalid COSE key: {:?}", err))?;
         let secret = get_cose_key_secret(key)?;
@@ -449,13 +472,15 @@ pub trait CoseSDK: CanisterCaller + Sized {
 
     /// Adds cycles to a namespace's gas balance.
     ///
-    /// The canister only credits cycles that were *attached* to the call, which
-    /// an ingress call cannot do and [`CanisterCaller`] has no way to express.
-    /// Reaching this endpoint through this trait therefore always fails with
-    /// "insufficient cycles"; a top-up must be sent from a canister that
-    /// attaches the cycles to the call itself.
+    /// The calling wallet or canister must attach the specified cycles.
+    /// [`Client`] returns an error locally because ingress cannot attach cycles.
     async fn namespace_top_up(&self, namespace: &str, cycles: u128) -> Result<u128, String> {
         update(self, "namespace_top_up", (namespace, cycles)).await
+    }
+
+    /// Recounts current and archived payload bytes. Requires a namespace manager.
+    async fn namespace_rebuild_payload_bytes(&self, namespace: &str) -> Result<u64, String> {
+        update(self, "namespace_rebuild_payload_bytes", (namespace,)).await
     }
 
     async fn setting_get_info(&self, path: &SettingPath) -> Result<SettingInfo, String> {
@@ -926,13 +951,14 @@ mod tests {
             "application/cbor",
             vec![0xa0],
         ));
-        let agent = crate::agent::agent_builder(
+        let mut config = crate::agent::agent_config(
             "http://127.0.0.1",
             Arc::new(ic_agent::identity::AnonymousIdentity),
+            true,
         )
-        .with_arc_http_middleware(service)
-        .build()
         .unwrap();
+        config.http_service = Some(service);
+        let agent = Agent::new(config).unwrap();
         let client = Client::new(Arc::new(agent), Principal::management_canister());
         assert!(client
             .canister_query::<_, u32>(client.canister(), "get", ())
@@ -1041,6 +1067,11 @@ mod tests {
         let client = Client::new(agent, Principal::management_canister());
 
         assert_eq!(client.canister(), &Principal::management_canister());
+        assert!(client
+            .namespace_top_up("local", 1_000_000_000_000)
+            .await
+            .unwrap_err()
+            .contains("ingress cannot attach cycles"));
         let value: u32 = client
             .canister_query(&Principal::management_canister(), "get", ())
             .await
@@ -1136,6 +1167,15 @@ mod tests {
         respond_unit!(sdk.admin_remove_auditors(&managers));
         respond_unit!(sdk.admin_add_allowed_apis(&apis));
         respond_unit!(sdk.admin_remove_allowed_apis(&apis));
+        respond_unit!(sdk.admin_clear_low_wasm_memory());
+        respond_unit!(sdk.admin_recover_namespace_managers("namespace_1", &managers));
+        sdk.respond(1_024u64);
+        assert_eq!(
+            sdk.namespace_rebuild_payload_bytes("namespace_1")
+                .await
+                .unwrap(),
+            1_024
+        );
 
         sdk.respond(namespace_info());
         assert_eq!(
@@ -1326,6 +1366,9 @@ mod tests {
         assert!(calls
             .iter()
             .any(|call| call.kind == CallKind::Query && call.method == "state_get_info"));
+        assert!(calls
+            .iter()
+            .any(|call| call.kind == CallKind::Query && call.method == "admin_list_namespace"));
         assert!(calls
             .iter()
             .any(|call| call.kind == CallKind::Update && call.method == "setting_delete"));

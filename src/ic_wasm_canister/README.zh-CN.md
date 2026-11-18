@@ -476,7 +476,7 @@ Released 记录按模板保留 tombstone：过期阈值 **24 小时**、数量�
 - 分批检查 deployed_list，每批最多 7 个目标并发；目标余额 **小于等于 threshold** 时转入固定 amount。
 - 先读取本页所有目标余额，再按真正低于阈值的数量一次性校验 `liquid balance >= threshold + amount × 待充值数`；随后每 7 个并发转账。
 - 从管理服务余额支出，调用者传入的业务参数不用于代付。只预留或 Available 的池目标不在自动检查范围内。
-- 全局 topup 锁阻止重入；所有目标都会独立报告结果，不因一个失败中断同批其余目标。兼容接口最终仍可能返回整体 Err，因此不能认为 Err 表示零支出。
+- 全局锁串行执行充值批次，每笔转账持有目标锁直到完成。游标之后没有目标时返回空页。所有目标都会独立报告结果，不因一个失败中断同批其余目标。兼容接口最终仍可能返回整体 Err，因此不能认为 Err 表示零支出。
 
 ## 10. 客户端示例
 
@@ -655,7 +655,7 @@ pub fn template(
 
 安装接收 `Init`；升级接收 `opt variant { Upgrade = record { ... } }` 或 `null`。UpgradeArgs 还包含显式的 `clear_governance_canister`；`token_expiration` 为保留字段，任何非空值都会被拒绝，避免静默忽略配置。
 
-自 0.12 起移除了旧单体制品存储、schema v1 迁移与部署日志索引补建：stable schema 低于 v2、仍有旧制品或按名日志索引未覆盖全部部署日志时，升级会 trap 并回滚。此类部署需先升级到 0.11，并在其上运行 `admin_migrate_legacy_wasm_artifact`（配合 `list_legacy_wasm_artifacts`）与 `admin_rebuild_log_index` 直至完成。
+自 v0.11.1 起移除了旧单体制品存储、schema v1 迁移与部署日志索引补建：stable schema 低于 v2、仍有旧制品或按名日志索引未覆盖全部部署日志时，升级会 trap 并回滚。此类部署需先升级到 v0.11.0，并在其上运行 `admin_migrate_legacy_wasm_artifact`（配合 `list_legacy_wasm_artifacts`）与 `admin_rebuild_log_index` 直至完成。
 
 ```bash
 RUSTFLAGS='--cfg=getrandom_backend="custom"' dfx deploy ic_wasm_canister --mode upgrade --argument '(opt variant { Upgrade = record {

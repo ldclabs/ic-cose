@@ -50,7 +50,7 @@ fn direct_cbor_decode_handles_principals_without_an_intermediate_value_tree() {
     assert_eq!(decoded.name, "round_trip");
     assert_eq!(decoded.managers, BTreeSet::from([principal]));
 
-    // snapshots written by 0.11 still carry the retired legacy fields
+    // snapshots written by 0.11.0 still carry the retired legacy fields
     #[derive(Serialize)]
     struct OldState {
         name: String,
@@ -85,7 +85,7 @@ fn upgrades_refuse_state_that_still_needs_a_retired_migration() {
     state::save();
     state::load();
 
-    // a log appended without its index entry was only rebuilt by 0.11
+    // a log appended without its index entry was only rebuilt by 0.11.0
     INSTALL_LOGS.with_borrow_mut(|logs| logs.append(&log("unindexed")).unwrap());
     assert!(state::ensure_no_legacy_state()
         .unwrap_err()
@@ -93,7 +93,7 @@ fn upgrades_refuse_state_that_still_needs_a_retired_migration() {
     LOG_INDEX_STORE.with_borrow_mut(|index| index.insert(LogKey("unindexed".into(), 1), 1));
     assert!(state::ensure_no_legacy_state().is_ok());
 
-    // monolithic artifacts must be moved into chunked storage by 0.11 first
+    // monolithic artifacts must be moved into chunked storage by 0.11.0 first
     let memory = MEMORY_MANAGER.with_borrow(|m| m.get(LEGACY_WASM_MEMORY_ID));
     let mut legacy = StableBTreeMap::<[u8; 32], Vec<u8>, Memory>::init(memory);
     legacy.insert([9; 32], vec![1]);
@@ -103,11 +103,11 @@ fn upgrades_refuse_state_that_still_needs_a_retired_migration() {
     legacy.remove(&[9; 32]);
     assert!(state::ensure_no_legacy_state().is_ok());
 
-    // a pre-v2 schema must be migrated by 0.11 first
+    // a pre-v2 schema must be migrated by 0.11.0 first
     SCHEMA_STORE.with_borrow_mut(|schema| schema.set(1));
     assert!(state::ensure_no_legacy_state()
         .unwrap_err()
-        .contains("upgrade through 0.11"));
+        .contains("upgrade through 0.11.0"));
 }
 
 fn log(name: &str) -> DeployLog {
@@ -364,8 +364,14 @@ fn install_binds_every_parameter_it_was_reserved_with() {
         .contains("reserve_canister must be called first"));
 
     // once installed, a replay returns the same receipt instead of reinstalling
-    let receipt =
-        provision::finish_install(&rid(4), 1, entry.template.expected_module_hash, 30).unwrap();
+    let receipt = provision::commit_install_success(
+        &rid(4),
+        1,
+        entry.template.expected_module_hash,
+        30,
+        &base.init_args,
+    )
+    .unwrap();
     assert_eq!(receipt.stage, ProvisionStage::Installed);
     assert_eq!(
         receipt.module_hash,
@@ -421,7 +427,14 @@ fn release_returns_the_canister_and_retires_the_request_id() {
         expires_at: 60_000,
     };
     provision::begin_install(GOV, 24, &install).unwrap();
-    provision::finish_install(&rid(6), 1, entry.template.expected_module_hash, 24).unwrap();
+    provision::commit_install_success(
+        &rid(6),
+        1,
+        entry.template.expected_module_hash,
+        24,
+        &install.init_args,
+    )
+    .unwrap();
     assert!(provision::release(GOV, 25, &rid(6), pooled)
         .unwrap_err()
         .contains("installed request cannot be released"));
@@ -1017,11 +1030,12 @@ fn install_attempts_bind_owner_expiration_and_serialize_per_target() {
         .unwrap_err()
         .contains("already in flight"));
 
-    let receipt = provision::finish_install(
+    let receipt = provision::commit_install_success(
         &install.request_id,
         1,
         entry.template.expected_module_hash,
         22,
+        &install.init_args,
     )
     .unwrap();
     provision::fail_install(&install.request_id, 1, "late failure".to_string(), 23);
@@ -1141,6 +1155,33 @@ fn expired_interrupted_install_can_be_reconciled_and_released_without_reinstalli
     assert_eq!(
         provision::get_template("recover_empty").unwrap().available,
         1
+    );
+}
+
+#[test]
+fn failed_reservation_validation_does_not_record_a_successful_install() {
+    let (entry, req) = attempted_reservation("install_log");
+    TEMPLATE_STORE.with_borrow_mut(|store| {
+        let id = &entry.template.id;
+        let mut template = store.get(id).unwrap();
+        template.reserved = 0;
+        store.insert(id.clone(), template);
+    });
+    let logs = INSTALL_LOGS.with_borrow(|logs| logs.len());
+    assert!(provision::commit_install_success(
+        &req.request_id,
+        1,
+        req.expected_module_hash,
+        4,
+        &req.init_args
+    )
+    .unwrap_err()
+    .contains("counters are inconsistent"));
+    assert_eq!(INSTALL_LOGS.with_borrow(|logs| logs.len()), logs);
+    assert!(state::deployed(&req.canister).is_none());
+    assert_eq!(
+        provision::get_receipt(&req.request_id).unwrap().stage,
+        ProvisionStage::InstallPending
     );
 }
 
@@ -1269,6 +1310,22 @@ fn explicit_forget_blocks_receipt_repair_across_upgrades_until_controller_adopti
         state::deployed(&req.canister).unwrap().module_hash,
         req.expected_module_hash
     );
+}
+
+#[test]
+fn deployment_summaries_keep_legacy_arg_sizes_and_only_logs_expose_args() {
+    let mut record = log("legacy_args");
+    record.module_hash = Some(rid(1));
+    record.args = ByteBuf::from([1, 2, 3]);
+    wasm::commit_deployment(record).unwrap();
+    let summary = wasm::get_deployed_page(None, 1).pop().unwrap();
+    assert_eq!(
+        (summary.args, summary.args_hash, summary.args_size),
+        (None, None, 3)
+    );
+    let detail = wasm::deployment_logs("legacy_args", None, 1).pop().unwrap();
+    assert_eq!(detail.args, Some(ByteBuf::from([1, 2, 3])));
+    assert_eq!(detail.args_hash, Some(sha256(&[1, 2, 3]).into()));
 }
 
 #[test]

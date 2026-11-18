@@ -2,6 +2,13 @@
 import { createActorWithInterface } from "../actor.js";
 import { idlFactory } from "./ic_wasm_canister.did.js";
 export { idlFactory } from "./ic_wasm_canister.did.js";
-export const canisterId = process.env.CANISTER_ID_IC_WASM_CANISTER;
+// Keep the literal lookup for bundlers that substitute DFX environment variables.
+export const canisterId = (() => {
+  try {
+    return process.env.CANISTER_ID_IC_WASM_CANISTER;
+  } catch {
+    return undefined;
+  }
+})();
 export const createActor = (canisterId, options = {}) =>
   createActorWithInterface(canisterId, idlFactory, options);

@@ -32,6 +32,20 @@ fn load_seeded_setting(key: &SettingPathKey) -> Setting {
 }
 
 #[test]
+fn namespace_pages_respect_zero_and_exclusive_cursors() {
+    let manager = Principal::from_slice(&[1]);
+    for name in ["alpha", "beta"] {
+        seed_namespace(name, manager, Namespace::default());
+    }
+    assert!(ns::list_namespaces(None, 0).is_empty());
+    let first = ns::list_namespaces(None, 1);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].name, "beta");
+    let second = ns::list_namespaces(Some(first[0].name.clone()), 1);
+    assert_eq!(second[0].name, "alpha");
+}
+
+#[test]
 fn role_deltas_handle_duplicates_missing_members_and_limits() {
     let manager = Principal::from_slice(&[11, 9]);
     let name = "role_delta".to_string();
@@ -263,7 +277,7 @@ fn test_stable_cbor_round_trip_handles_principals_and_payloads() {
     assert_eq!(decoded.acl_version, ACL_VERSION);
     assert_eq!(decoded.manager_count, 2);
 
-    // records written by 0.11 still carry the emptied member fields
+    // The migration build still wrote the emptied member fields.
     #[derive(Serialize)]
     struct OldNamespace {
         d: String,
@@ -853,11 +867,11 @@ fn role_checks_resolve_each_role_once_and_never_for_anonymous() {
 fn upgrades_refuse_state_that_still_needs_a_retired_migration() {
     assert!(state::ensure_no_legacy_state()
         .unwrap_err()
-        .contains("upgrade through 0.11"));
+        .contains("upgrade through 0.11.0"));
     state::initialize_schema();
     assert!(state::ensure_no_legacy_state().is_ok());
 
-    // monolithic settings must be split by 0.11 first
+    // Old settings must be split before upgrading.
     let memory = MEMORY_MANAGER.with_borrow(|m| m.get(LEGACY_SETTINGS_MEMORY_ID));
     let mut legacy = StableBTreeMap::<SettingPathKey, Vec<u8>, Memory>::init(memory);
     let key = SettingPathKey(
@@ -874,10 +888,10 @@ fn upgrades_refuse_state_that_still_needs_a_retired_migration() {
     legacy.remove(&key);
     assert!(state::ensure_no_legacy_state().is_ok());
 
-    // namespaces that still embed their members must be externalized by 0.11
+    // The migration build must externalize embedded namespace members.
     NAMESPACES_STORE
         .with_borrow_mut(|store| store.insert("embedded".to_string(), Namespace::default()));
     assert!(state::ensure_no_legacy_state()
         .unwrap_err()
-        .contains("admin_migrate_legacy_namespace_acls_page"));
+        .contains("admin_migrate_legacy_namespace_acls on 0.11.0"));
 }

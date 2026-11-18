@@ -59,15 +59,15 @@ pub fn initialize_schema() {
 
 /// Rejects stable state that still needs a migration removed from this version.
 ///
-/// Versions up to 0.11 carried the schema v1 migration, the monolithic
+/// Release 0.11.0 carried the schema v1 migration, the monolithic
 /// artifact store and the per-wasm log index rebuild. State that has not been
-/// through them must first be upgraded to 0.11 and migrated there; trapping
+/// through them must first be upgraded to 0.11.0 and migrated there; trapping
 /// here rolls the upgrade back instead of silently dropping that data.
 pub(crate) fn ensure_no_legacy_state() -> Result<(), String> {
     let schema = SCHEMA_STORE.with_borrow(|r| *r.get());
     if schema != CURRENT_SCHEMA_VERSION {
         return Err(format!(
-            "stable schema {schema} is not {CURRENT_SCHEMA_VERSION}; upgrade through 0.11 first"
+            "stable schema {schema} is not {CURRENT_SCHEMA_VERSION}; upgrade through 0.11.0 first"
         ));
     }
     let legacy_artifacts = retired_map_len::<[u8; 32], _>(
@@ -75,14 +75,14 @@ pub(crate) fn ensure_no_legacy_state() -> Result<(), String> {
     );
     if legacy_artifacts > 0 {
         return Err(format!(
-            "{legacy_artifacts} legacy artifacts remain; run admin_migrate_legacy_wasm_artifact on 0.11 first"
+            "{legacy_artifacts} legacy artifacts remain; run admin_migrate_legacy_wasm_artifact on 0.11.0 first"
         ));
     }
     let logs = INSTALL_LOGS.with_borrow(|r| r.len());
     let indexed = LOG_INDEX_STORE.with_borrow(|r| r.len());
     if indexed != logs {
         return Err(format!(
-            "deployment log index covers {indexed} of {logs} logs; run admin_rebuild_log_index on 0.11 first"
+            "deployment log index covers {indexed} of {logs} logs; run admin_rebuild_log_index on 0.11.0 first"
         ));
     }
     Ok(())

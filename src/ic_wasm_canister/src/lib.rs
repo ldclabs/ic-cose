@@ -1,4 +1,5 @@
 use candid::{utils::ArgumentEncoder, CandidType, Nat, Principal};
+use ic_cdk::call::CallErrorExt;
 use ic_cdk_management_canister as mgt;
 use ic_cose_types::format_error;
 use ic_cose_types::types::wasm::{
@@ -7,6 +8,8 @@ use ic_cose_types::types::wasm::{
     ProvisionTemplateInfo, ReleaseReceipt, ReservationReceipt, ReserveRequest, StateInfo,
     TopupResult, WasmInfo, WasmMetadata,
 };
+#[cfg(target_arch = "wasm32")]
+use ic_dummy_getrandom_for_wasm as _;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use std::collections::BTreeSet;
@@ -171,14 +174,12 @@ pub enum CreateOutcome {
     Unknown(String),
 }
 
-/// Only these two errors are raised before the call is dispatched, so they are
-/// the only ones that prove no canister was created.
-fn is_predispatch_error(err: &ic_cdk::call::Error) -> bool {
-    matches!(
-        err,
-        ic_cdk::call::Error::InsufficientLiquidCycleBalance(_)
-            | ic_cdk::call::Error::CallPerformFailed(_)
-    )
+fn create_call_failure(err: ic_cdk::call::Error) -> CreateOutcome {
+    if err.is_clean_reject() {
+        CreateOutcome::Refunded(format_error(err))
+    } else {
+        CreateOutcome::Unknown(format_error(err))
+    }
 }
 
 /// Creates one pool canister, on `subnet` when the template pins one.
@@ -206,17 +207,13 @@ pub async fn create_pool_canister(
             }
             match management::create_canister(settings, creation_budget).await {
                 Ok(canister) => CreateOutcome::Created(canister),
-                Err(err) if is_predispatch_error(&err) => {
-                    CreateOutcome::Refunded(format_error(err))
-                }
-                Err(err) => CreateOutcome::Unknown(format_error(err)),
+                Err(err) => create_call_failure(err),
             }
         }
     }
 }
 
-/// CMC variant. A `Refunded` reply is the CMC explicitly stating it created
-/// nothing, so it is deterministic; anything else may have created a canister.
+/// A `Refunded` reply explicitly confirms the CMC created nothing.
 async fn create_canister_on_outcome(
     subnet: Principal,
     settings: Option<mgt::CanisterSettings>,
@@ -228,8 +225,7 @@ async fn create_canister_on_outcome(
     match res {
         Ok(Ok(canister)) => CreateOutcome::Created(canister),
         Ok(Err(err)) => CreateOutcome::Refunded(format!("{:?}", err)),
-        Err(err) if is_predispatch_error(&err) => CreateOutcome::Refunded(format_error(err)),
-        Err(err) => CreateOutcome::Unknown(format_error(err)),
+        Err(err) => create_call_failure(err),
     }
 }
 
@@ -271,6 +267,21 @@ fn on_low_wasm_memory() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_create_rejections_allow_refill_and_unknown_outcomes_require_reconciliation() {
+        use ic_cdk::call::{CallRejected, Error, RejectCode};
+        let rejected =
+            |code| Error::CallRejected(CallRejected::with_rejection(code as u32, "create".into()));
+        assert!(matches!(
+            create_call_failure(rejected(RejectCode::SysTransient)),
+            CreateOutcome::Refunded(_)
+        ));
+        assert!(matches!(
+            create_call_failure(rejected(RejectCode::SysUnknown)),
+            CreateOutcome::Unknown(_)
+        ));
+    }
 
     /// Keeps the local CMC binding aligned with the canonical `cmc.did`, where
     /// `Subnet.subnet` is a principal (not the legacy protobuf-shaped text).

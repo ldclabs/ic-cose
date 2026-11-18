@@ -53,6 +53,7 @@ IC-COSE 提供两个可独立部署的 canister，以及配套 Rust SDK 和共�
 | [`ic_wasm_canister`](src/ic_wasm_canister) | WASM 制品、部署、provisioning 与运维              | [技术文档](src/ic_wasm_canister/README.zh-CN.md) · [Candid](src/ic_wasm_canister/ic_wasm_canister.did) |
 | [`ic_cose`](src/ic_cose)                   | COSE 服务的 Rust 客户端 SDK                       | [说明](src/ic_cose/README.md) · [客户端实现](src/ic_cose/src/client.rs)                                |
 | [`ic_cose_types`](src/ic_cose_types)       | 两类服务的共享类型、COSE 工具与确定性哈希辅助方法 | [说明](src/ic_cose_types/README.md) · [类型定义](src/ic_cose_types/src/types)                          |
+| [`ic_cose_chain_key`](src/ic_cose_chain_key) | 共享的链密钥调用、费用估算与公钥派生 | [说明](src/ic_cose_chain_key/README.md) |
 
 `ic_cose::client::CoseSDK` 主要面向 COSE 服务；WASM 管理接口可使用其 Candid 绑定或通用 canister 调用工具接入，不应假定该 SDK 已封装全部部署接口。
 
@@ -84,7 +85,7 @@ dfx start --background
 | Rust                    | [COSE SDK 示例](src/ic_cose_canister/README.zh-CN.md#10-客户端接入示例)、[WASM 模板与调用说明](src/ic_wasm_canister/README.zh-CN.md#10-客户端示例) |
 | TypeScript / JavaScript | [COSE 绑定](src/declarations/ic_cose_canister)，[WASM 绑定](src/declarations/ic_wasm_canister)，使用带身份的 Actor 调用                            |
 | 其他 canister / 语言    | 按对应 Candid 编码参数，处理业务 Result 与底层调用错误                                                                                             |
-| VetKeys 实验            | [Rust 示例](src/ic_cose/examples/vetkeys.rs)、[前端示例](examples/vetkeys)                                                                         |
+| VetKeys 实验            | [Rust 示例](src/ic_cose/examples/vetkeys.rs)、[Node.js 示例](examples/vetkeys)                                                                         |
 
 部署后可按需重新生成绑定：
 
@@ -92,7 +93,9 @@ dfx start --background
 make bindings
 ```
 
-示例中的演示身份和密钥仅供实验。客户端应持久化实际业务路径、部署请求 ID 和已批准模板 hash，并核对当前部署实例的接口版本。
+两个 VetKeys 示例默认连接本地 replica `127.0.0.1:4943`，使用 namespace `_`，并通过 `dfx canister id ic_cose_canister --network local` 获取本地部署的 canister ID。给示例打印的 principal 授予已充值 namespace 的 user 角色。可通过 `VETKEYS_NAMESPACE` 更换 namespace，也可通过 `CANISTER_ID_IC_COSE_CANISTER` 直接指定 canister ID。使用主网时，设置 `DFX_NETWORK=ic`，并通过 `VETKEYS_SEED_HEX` 提供自己的 32 字节 Ed25519 种子的十六进制编码。
+
+客户端应持久化实际业务路径、部署请求 ID 和已批准模板 hash，并核对当前部署实例的接口版本。
 
 ## 适用场景
 
@@ -109,11 +112,10 @@ make bindings
 
 ## 开发与贡献
 
-仓库是包含上述四个组件的 Rust workspace。与 [CI](.github/workflows/test.yml) 一致的检查命令为：
+这个 Cargo workspace 包含五个 crate。运行以下命令可执行 CI 中的 Rust 检查。
 
 ```bash
-cargo clippy --all-targets --all-features
-cargo test --workspace --all-features
+make lint test
 ```
 
 修改接口时，应同步核对组件 README、Candid 和生成绑定。遇到问题或希望反馈接入案例，欢迎提交 [Issue](https://github.com/ldclabs/ic-cose/issues)；描述目标组件、版本、调用方法和可复现行为有助于排查。

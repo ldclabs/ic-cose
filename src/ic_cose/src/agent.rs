@@ -1,38 +1,39 @@
-use ic_agent::{Agent, Identity};
+use ic_agent::{agent::AgentConfig, export::reqwest::Url, Agent, Identity};
 use ic_cose_types::format_error;
 use std::sync::Arc;
 
-pub(crate) fn agent_builder(
+pub(crate) fn agent_config(
     host: &str,
     identity: Arc<dyn Identity>,
-) -> ic_agent::agent::AgentBuilder {
-    Agent::builder().with_url(host).with_arc_identity(identity)
+    dynamic_routing: bool,
+) -> Result<AgentConfig, String> {
+    let url = Url::parse(host).map_err(|err| format!("invalid replica URL: {err}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("replica URL must use HTTP or HTTPS".into());
+    }
+    let mut config = AgentConfig::default();
+    // ic-agent's dynamic router requires a bare HTTPS domain. Use the supplied
+    // endpoint directly for gateways with a path, IP address or custom port.
+    config.background_dynamic_routing = dynamic_routing
+        && url
+            .domain()
+            .is_some_and(|domain| url.as_str() == format!("https://{domain}/"));
+    config.url = Some(url);
+    config.identity = identity;
+    Ok(config)
 }
 
 /// Builds an agent with query signature verification and the pinned IC root key.
 /// Use [`build_local_agent`] explicitly for a local replica. Query signatures
 /// authenticate a replica's reply; use update calls when consensus is required.
 pub async fn build_agent(host: &str, identity: Arc<dyn Identity>) -> Result<Agent, String> {
-    let agent = agent_builder(host, identity);
-
-    let agent = if host.starts_with("https://") {
-        agent
-            .with_background_dynamic_routing()
-            .build()
-            .map_err(format_error)?
-    } else {
-        agent.build().map_err(format_error)?
-    };
-
-    Ok(agent)
+    Agent::new(agent_config(host, identity, true)?).map_err(format_error)
 }
 
 /// Builds an agent for a trusted local replica, fetching its development root key.
 /// Do not use this helper for mainnet or an untrusted endpoint.
 pub async fn build_local_agent(host: &str, identity: Arc<dyn Identity>) -> Result<Agent, String> {
-    let agent = agent_builder(host, identity)
-        .build()
-        .map_err(format_error)?;
+    let agent = Agent::new(agent_config(host, identity, false)?).map_err(format_error)?;
     agent.fetch_root_key().await.map_err(format_error)?;
     Ok(agent)
 }
@@ -48,6 +49,21 @@ mod tests {
             .await
             .unwrap();
         assert!(format!("{agent:?}").contains("Agent"));
+    }
+
+    #[tokio::test]
+    async fn custom_gateways_and_invalid_urls_do_not_panic() {
+        for host in ["https://127.0.0.1", "https://example.org:8443/api/"] {
+            assert!(build_agent(host, Arc::new(AnonymousIdentity)).await.is_ok());
+        }
+        for host in ["missing-scheme", "file:///tmp/replica"] {
+            assert!(build_agent(host, Arc::new(AnonymousIdentity))
+                .await
+                .is_err());
+            assert!(build_local_agent(host, Arc::new(AnonymousIdentity))
+                .await
+                .is_err());
+        }
     }
 
     #[tokio::test]

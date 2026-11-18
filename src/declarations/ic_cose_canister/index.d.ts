@@ -2,7 +2,7 @@
 import type { ActorSubclass, ActorConfig, Agent, HttpAgentOptions } from "@icp-sdk/core/agent";
 import type { Principal } from "@icp-sdk/core/principal";
 import type { IDL } from "@icp-sdk/core/candid";
-import type { _SERVICE } from "./ic_cose_canister.did";
+import type { _SERVICE } from "./ic_cose_canister.did.js";
 export declare const idlFactory: IDL.InterfaceFactory;
 export declare const canisterId: string | undefined;
 export interface CreateActorOptions {

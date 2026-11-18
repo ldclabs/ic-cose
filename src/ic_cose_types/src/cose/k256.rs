@@ -1,7 +1,6 @@
 use super::format_error;
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
-// use k256::schnorr::signature::Verifier;
 
 pub use k256::{ecdsa, schnorr};
 
@@ -61,7 +60,7 @@ pub fn secp256k1_verify_ecdsa_any(
 /// Verifies BIP-340 Schnorr signature using secp256k1 curve.
 ///
 /// # Arguments
-/// * `public_key` - Public key in bytes (33 bytes with prefix or 32 bytes raw)
+/// * `public_key` - Compressed SEC1 or 32-byte x-only public key
 /// * `message` - Message to verify (raw bytes)
 /// * `signature` - Signature to verify (64 bytes)
 ///
@@ -73,6 +72,9 @@ pub fn secp256k1_verify_bip340(
     signature: &[u8],
 ) -> Result<(), String> {
     let key_bytes = if public_key.len() == 33 {
+        if !matches!(public_key[0], 0x02 | 0x03) {
+            return Err("invalid compressed secp256k1 public key prefix".to_string());
+        }
         &public_key[1..]
     } else {
         public_key
@@ -227,6 +229,9 @@ mod test {
         let verifying_key = schnorr::VerifyingKey::from_bytes(&key_bytes).unwrap();
 
         assert!(secp256k1_verify_bip340(&pk[1..], &message, &signature).is_ok());
+        let mut invalid = pk.clone();
+        invalid[0] = 0x04;
+        assert!(secp256k1_verify_bip340(&invalid, &message, &signature).is_err());
         assert!(secp256k1_verify_bip340_any(&[verifying_key], &message, &signature).is_ok());
         assert!(secp256k1_verify_bip340(&[1, 2, 3], &message, &signature).is_err());
         assert!(secp256k1_verify_bip340(&pk, &message, &[1, 2]).is_err());

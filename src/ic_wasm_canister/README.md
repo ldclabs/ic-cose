@@ -469,7 +469,7 @@ Idempotency checks evaluate whether the target runs `expected_module_hash`. The 
 - Targets are called in principal order, up to 7 at a time, with identical method names and raw arguments. Each call uses a bounded wait (about 5 minutes), so a target that never answers yields a per-target error instead of blocking this canister's upgrades; a timed-out call may still have executed on the target.
 - Returns raw Candid response bytes per target. Application errors returned within target response payloads are treated as successful replies by the management canister.
 - Limits: up to 100 targets, arguments up to 256 KiB, reply up to 64 KiB per target, and aggregated responses up to ~1.5 MB.
-- `admin_batch_call_v2` returns structured results `{ canister; reply; error }`. The legacy endpoint aborts on first failure and returns target failure details; prior side effects are not rolled back. Non-idempotent batch calls should not be blindly retried.
+- `admin_batch_call_v2` returns structured results `{ canister; reply; error }`. The legacy endpoint finishes the batch and returns the errors together. Successful calls keep their effects. Non-idempotent batch calls should not be blindly retried.
 
 ### 9.3 Cycles Top-Up
 
@@ -479,7 +479,7 @@ Idempotency checks evaluate whether the target runs `expected_module_hash`. The 
 - Scans `deployed_list` in concurrent batches of up to 7 canisters. If a target balance is **less than or equal to `topup_threshold`**, a transfer of `topup_amount` is dispatched.
 - The canister inspects page balances and verifies `liquid_balance >= threshold + amount * targets_to_refill` before dispatching transfers.
 - Cycles are debited from the management canister balance. Available or reserved pool canisters are not evaluated.
-- A global top-up lock prevents reentrancy. Each canister reports status independently.
+- A global lock serializes batches. Each deposit locks its target through completion. A cursor past the final target returns an empty page.
 
 ## 10. Client Integration Examples
 
@@ -665,7 +665,7 @@ Chunked upload, commit, clear, refill, and ensure methods do not have separate v
 
 Deploying takes `Init`; upgrades accept `opt variant { Upgrade = record { ... } }` or `null`. `token_expiration` is a reserved field; passing any non-empty value is rejected to prevent silent configuration ignore.
 
-Since 0.12 the legacy monolithic artifact store, the schema v1 migration and the deployment-log index rebuild are gone. An upgrade traps, and is rolled back, while the stable schema is older than v2, legacy artifacts remain, or the per-wasm log index does not cover every deployment log. Upgrade such deployments to 0.11 first and run `admin_migrate_legacy_wasm_artifact` (listing with `list_legacy_wasm_artifacts`) and `admin_rebuild_log_index` there until nothing is left.
+Since v0.11.1 the legacy monolithic artifact store, the schema v1 migration and the deployment-log index rebuild are gone. An upgrade traps, and is rolled back, while the stable schema is older than v2, legacy artifacts remain, or the per-wasm log index does not cover every deployment log. Upgrade such deployments to v0.11.0 first and run `admin_migrate_legacy_wasm_artifact` (listing with `list_legacy_wasm_artifacts`) and `admin_rebuild_log_index` there until nothing is left.
 
 ```bash
 RUSTFLAGS='--cfg=getrandom_backend="custom"' dfx deploy ic_wasm_canister --mode upgrade --argument '(opt variant { Upgrade = record {

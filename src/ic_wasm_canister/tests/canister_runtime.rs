@@ -1,7 +1,7 @@
 //! Run explicitly after building both canisters:
 //! POCKET_IC_BIN=/path/to/pocket-ic-16 cargo test -p ic_wasm_canister
 //!   --test canister_runtime -- --ignored
-//! CANISTER_WASM_DIR selects a wasm64 release directory for the same tests.
+//! CANISTER_WASM_DIR may name an absolute or workspace-relative release directory.
 use candid::{utils::ArgumentEncoder, CandidType, Principal};
 use ed25519_dalek::{Signer, SigningKey};
 use ic_auth_types::{SignInResponse, SignedDelegation};
@@ -18,11 +18,16 @@ use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 fn wasm(name: &str) -> Vec<u8> {
     let directory = std::env::var_os("CANISTER_WASM_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/wasm32-unknown-unknown/release")
-        });
-    std::fs::read(directory.join(format!("{name}.wasm"))).expect("build canisters first")
+        .unwrap_or_else(|| PathBuf::from("target/wasm32-unknown-unknown/release"));
+    let mut module = directory.join(format!("{name}.wasm"));
+    // Cargo runs integration tests in the crate directory, even when invoked
+    // from the workspace root. Also accept existing crate-relative paths.
+    if module.is_relative() && !module.is_file() {
+        module = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(module);
+    }
+    std::fs::read(&module).unwrap_or_else(|err| panic!("cannot read {}: {err}", module.display()))
 }
 
 fn replica() -> PocketIc {
@@ -148,8 +153,8 @@ fn delegation_certification_and_stable_state_survive_upgrade() {
         },),
     )
     .unwrap();
-    let verify = || {
-        let signed: SignedDelegation = query(
+    let get_signed = || -> Result<SignedDelegation, String> {
+        query(
             &pic,
             id,
             caller,
@@ -160,7 +165,9 @@ fn delegation_certification_and_stable_state_survive_upgrade() {
                 sign_in.expiration,
             ),
         )
-        .unwrap();
+    };
+    let verify = || {
+        let signed = get_signed().unwrap();
         let mut message = vec![DELEGATION_SIG_DOMAIN.len() as u8];
         message.extend_from_slice(DELEGATION_SIG_DOMAIN);
         message.extend_from_slice(&delegation_signature_msg(&der, sign_in.expiration, None));
@@ -188,6 +195,8 @@ fn delegation_certification_and_stable_state_survive_upgrade() {
     let ns: NamespaceInfo = query(&pic, id, caller, "namespace_get_info", ("runtime",)).unwrap();
     assert_eq!(ns.managers, BTreeSet::from([caller]));
     pic.advance_time(Duration::from_secs(61));
+    pic.tick();
+    assert!(get_signed().unwrap_err().contains("expired"));
     pic.upgrade_canister(
         id,
         module,
@@ -195,19 +204,8 @@ fn delegation_certification_and_stable_state_survive_upgrade() {
         Some(caller),
     )
     .unwrap();
-    let expired: Result<SignedDelegation, _> = query(
-        &pic,
-        id,
-        caller,
-        "get_delegation",
-        (
-            ByteBuf::from(sign_in.seed.to_vec()),
-            ByteBuf::from(der),
-            sign_in.expiration,
-        ),
-    );
     assert!(
-        expired.is_err(),
+        get_signed().is_err(),
         "expired signature intent must not be restored"
     );
 }
@@ -226,8 +224,8 @@ fn provisioning_handoff_stays_forgotten_after_upgrade_and_owner_retry() {
         module.clone(),
         candid::encode_one(Some(Init::Init(WasmInit {
             name: "runtime".into(),
-            topup_threshold: 0,
-            topup_amount: 0,
+            topup_threshold: 2_000_000_000_000,
+            topup_amount: 3_000_000_000_000,
             governance_canister: Some(controller),
         })))
         .unwrap(),
@@ -313,6 +311,26 @@ fn provisioning_handoff_stays_forgotten_after_upgrade_and_owner_retry() {
     };
     let installed: ProvisionReceipt = update(&pic, id, owner, "ensure_install", (&req,)).unwrap();
     assert_eq!(installed.stage, ProvisionStage::Installed);
+    let topups: Vec<TopupResult> = update(
+        &pic,
+        id,
+        controller,
+        "admin_batch_topup_page",
+        (None::<Principal>, Some(1u32)),
+    )
+    .unwrap();
+    assert_eq!(topups.len(), 1);
+    assert_eq!(topups[0].canister, target);
+    assert_eq!(topups[0].deposited, 3_000_000_000_000);
+    let end: Vec<TopupResult> = update(
+        &pic,
+        id,
+        controller,
+        "admin_batch_topup_page",
+        (Some(target), Some(1u32)),
+    )
+    .unwrap();
+    assert!(end.is_empty());
     let _: () = update(
         &pic,
         id,

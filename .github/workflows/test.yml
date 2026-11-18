@@ -1,5 +1,6 @@
 name: Test
 on:
+  workflow_call:
   push:
     branches: ['main']
   pull_request:
@@ -50,4 +51,4 @@ jobs:
         working-directory: examples/vetkeys
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          node --test test/*.test.js
+          pnpm test

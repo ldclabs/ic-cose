@@ -46,7 +46,7 @@ This document serves as a technical reference for frontend, backend, and caniste
 | JS / TS Declarations      | [src/declarations/ic_cose_canister](../declarations/ic_cose_canister) — Regenerate via `make bindings` |
 | Rust SDK                  | [ic_cose](../ic_cose) — Core trait `client::CoseSDK`, implementation `client::Client`                                  |
 | Shared Types & COSE Tools | [ic_cose_types](../ic_cose_types)                                                                                      |
-| VetKeys Examples          | [Rust Example](../ic_cose/examples/vetkeys.rs), [Frontend Example](../../examples/vetkeys)                             |
+| VetKeys Examples          | [Rust Example](../ic_cose/examples/vetkeys.rs), [Node.js Example](../../examples/vetkeys)                             |
 | Historical Demo Instance  | `53cyg-yyaaa-aaaap-ahpua-cai` — For test exploration only; no SLA or version guarantees                                |
 
 Integration requires a network host, canister ID, caller identity, and target namespace. The authenticated identity dictates `caller`. When `subject = null`, the canister defaults to the `caller` principal.
@@ -71,7 +71,7 @@ Timestamp conventions:
 
 Query vs. Update conventions:
 - `query` calls run quickly on a single node without consensus; `update` calls pass through IC consensus.
-- The canister author recommends calling `setting_get` via `update` when cryptographic verification through consensus is required. The Rust SDK currently invokes `setting_get` as a query; when consensus verification is required, invoke `canister_update` explicitly.
+- The Rust SDK uses a query for `setting_get`. Use `setting_get_consensus` for a replicated read through an update call.
 - `get_delegation` relies on certified state returned by query calls and must be invoked as a `query`.
 
 ## 2. Deployment and Minimal Workflow
@@ -399,7 +399,7 @@ Server-side key material is derived from internal IV, subject, user_owned flag, 
 | `vetkd_public_key`    | update | `(SettingPath) → blob` (Derived public key)               |
 | `vetkd_encrypted_key` | update | `(SettingPath, blob) → blob` (Transport-encrypted VetKey) |
 
-Both methods require authenticated callers and are governed by `allowed_apis`. The public key endpoint requires namespace read access; the encrypted key endpoint requires KEK permissions. Setting readers can retrieve encrypted VetKeys even if they cannot call the public key endpoint; the namespace owner must distribute the public key to them.
+Both methods require authenticated callers and are governed by `allowed_apis`. A caller with KEK access can retrieve both keys. Managers, auditors, and users of an unarchived namespace can also request the public key. Public visibility alone grants no VetKD access.
 
 Client Decryption Workflow:
 
@@ -484,7 +484,7 @@ Certified signature intents are retained in stable storage and reconstructed acr
 | `admin_recover_namespace_managers`                     | update | `(text, vec principal) → ()`                          | Controller / governance; only if manager set is empty  |
 | `admin_clear_low_wasm_memory`                          | update | `() → ()`                                             | Controller / governance; clears low-memory protection  |
 
-`admin_list_namespace` orders entries lexicographically by namespace name. `prev` acts as an exclusive cursor; `take` defaults to 10 (maximum 100). Fetch subsequent pages by passing the last name of the previous page.
+`admin_list_namespace` orders entries by namespace name in descending lexicographic order. `prev` acts as an exclusive cursor; `take` defaults to 10 (maximum 100). Fetch subsequent pages by passing the last name of the previous page.
 
 When `allowed_apis` is **empty, all endpoints are permitted**. When non-empty, only exact matching method names are allowed. This whitelist applies to state-modifying business updates: namespace and setting writes, signing, key derivations, CWT issuance, delegator updates, delegation issuance, and `admin_create_namespace`. Queries, administrative role/whitelist updates, and validation endpoints are exempt. Because an empty list permits everything, `admin_remove_allowed_apis` (and its validation endpoints) rejects a removal that would empty a non-empty list.
 
@@ -498,7 +498,9 @@ These methods require controller/governance callers and return `Result<text>` wi
 
 Canister upgrades take `opt variant { Upgrade = record { ... } }` or `null` to restore state without parameter changes. Optional upgrade fields include `name`, `subnet_size`, `freezing_threshold`, `governance_canister`, `vetkd_key_name`, `clear_governance_canister`, and `vetkd_context_version`. To remove governance privileges, explicitly set `clear_governance_canister = opt true` while leaving `governance_canister` null. ECDSA and Schnorr key names cannot be modified during upgrades.
 
-Namespaces, settings, ACLs, archives, and short-term delegation intents are stored in stable storage. Since 0.12 the legacy monolithic stores and their migrations are gone: an upgrade traps, and is rolled back, while the stable schema is older than v2, legacy settings remain, or any namespace still embeds its members. Upgrade such deployments to 0.11 first and run `admin_migrate_legacy_settings` and `admin_migrate_legacy_namespace_acls_page` there until nothing is left. Changing VetKD key names or context versions breaks compatibility with existing ciphertexts. Upgrades preserve state; never execute a reinstall in place of an upgrade.
+Upgrades preserve namespaces, settings, ACLs, archives, and active delegation intents in stable storage. Starting with v0.11.1, upgrades require schema v2, split setting storage, and externalized namespace members. An incomplete migration causes the upgrade to roll back.
+
+For a deployment with legacy data, first upgrade to v0.11.0. If namespace data is still in the pre-v2 monolithic store, pass `migrate_legacy_namespaces = opt true` in its `Upgrade` record. Call `admin_migrate_legacy_settings` and `admin_migrate_legacy_namespace_acls` in batches of 1–100 until each returns zero. You can then upgrade to the current release. Changing the VetKD key name or context version changes which keys decrypt existing ciphertexts.
 
 Both wasm32 and wasm64 utilize native IC stable memory. The wasm64 target explicitly configures stable memory backends to avoid simulated in-memory storage. Both architectures synchronize with IC time and maintain certified data roots.
 

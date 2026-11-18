@@ -53,6 +53,7 @@ Pre-creating canisters decouples unpredictable subnet creation latency and poten
 | [`ic_wasm_canister`](src/ic_wasm_canister) | WASM artifacts, deployments, provisioning, and maintenance                | [Integration Guide](src/ic_wasm_canister/README.md) · [Candid](src/ic_wasm_canister/ic_wasm_canister.did) |
 | [`ic_cose`](src/ic_cose)                   | Rust client SDK for the COSE service                                      | [Overview](src/ic_cose/README.md) · [Client Implementation](src/ic_cose/src/client.rs)                    |
 | [`ic_cose_types`](src/ic_cose_types)       | Shared data structures, COSE utilities, and deterministic hashing helpers | [Overview](src/ic_cose_types/README.md) · [Type Definitions](src/ic_cose_types/src/types)                 |
+| [`ic_cose_chain_key`](src/ic_cose_chain_key) | Shared chain-key calls, cost estimates, and public-key derivation | [Overview](src/ic_cose_chain_key/README.md) |
 
 `ic_cose::client::CoseSDK` targets `ic_cose_canister`. For `ic_wasm_canister`, use generated Candid bindings or general canister call tooling; do not assume the COSE SDK wraps WASM management endpoints.
 
@@ -84,7 +85,7 @@ Deploy the canister using the commands outlined in the respective component docu
 | Rust                        | [COSE SDK Examples](src/ic_cose_canister/README.md#10-client-integration-examples), [WASM Templates & Invocations](src/ic_wasm_canister/README.md#10-client-integration-examples) |
 | TypeScript / JavaScript     | [COSE Bindings](src/declarations/ic_cose_canister), [WASM Bindings](src/declarations/ic_wasm_canister), invoked via authenticated Actors                                          |
 | Other Languages / Canisters | Encode arguments according to Candid definitions; handle business `Result` variants and canister reject codes                                                                     |
-| VetKeys Experiments         | [Rust Example](src/ic_cose/examples/vetkeys.rs), [Frontend Example](examples/vetkeys)                                                                                             |
+| VetKeys Experiments         | [Rust Example](src/ic_cose/examples/vetkeys.rs), [Node.js Example](examples/vetkeys)                                                                                             |
 
 Regenerate bindings after deployment as needed:
 
@@ -92,7 +93,9 @@ Regenerate bindings after deployment as needed:
 make bindings
 ```
 
-Identities and keys used in examples are intended solely for local experimentation. Production clients must persist actual business paths, request IDs, and approved template hashes, while validating the Candid interface version of deployed canisters.
+Both VetKeys examples default to the local replica at `127.0.0.1:4943` and namespace `_`. They look up the local deployment with `dfx canister id ic_cose_canister --network local`. Grant the principal printed by the example a user role in a funded namespace. Set `VETKEYS_NAMESPACE` and `CANISTER_ID_IC_COSE_CANISTER` to select a different namespace or supply a canister ID directly. For mainnet, set `DFX_NETWORK=ic` and supply your own 32-byte Ed25519 seed as `VETKEYS_SEED_HEX`.
+
+Production clients must persist actual business paths, request IDs, and approved template hashes, while validating the Candid interface version of deployed canisters.
 
 ## Common Use Cases
 
@@ -109,11 +112,10 @@ Identities and keys used in examples are intended solely for local experimentati
 
 ## Development & Testing
 
-This repository is a Cargo workspace containing all four crates. Continuous integration checks can be run locally via:
+This Cargo workspace contains five crates. To run the Rust checks used in CI:
 
 ```bash
-cargo clippy --all-targets --all-features
-cargo test --workspace --all-features
+make lint test
 ```
 
 When modifying Candid interfaces, keep component README files, Candid definitions, and generated declarations in sync. Bug reports, integration feedback, and feature requests are welcome via [GitHub Issues](https://github.com/ldclabs/ic-cose/issues). Please include canister version, reproduction steps, and error messages to assist troubleshooting.

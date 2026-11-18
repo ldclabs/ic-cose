@@ -79,6 +79,15 @@ pub fn add_signature(seed: &[u8], message: &[u8]) -> Result<(), String> {
 }
 
 pub fn get_signature(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
+    let id = signature_intent_id(seed, message);
+    let active = SIGNATURE_INTENT_STORE.with_borrow(|store| {
+        store
+            .get(&id)
+            .is_some_and(|intent| intent.expires_at_ns > canister_time_ns())
+    });
+    if !active {
+        return Err("signature intent is missing or expired".into());
+    }
     SIGNATURES.with_borrow(|sigs| {
         let sig_inputs = CanisterSigInputs {
             domain: DELEGATION_SIG_DOMAIN,
@@ -223,16 +232,12 @@ fn restore_signature_intents() {
 
 /// Rejects stable state that still needs a migration removed from this version.
 ///
-/// Versions up to 0.11 carried the monolithic namespace and setting stores and
-/// the migration that externalizes namespace members into the ACL stores.
-/// State that has not been through them must first be upgraded to 0.11 and
-/// migrated there; trapping here rolls the upgrade back instead of silently
-/// dropping that data.
+/// Release 0.11.0 provides the setting and namespace ACL migration endpoints.
 pub(crate) fn ensure_no_legacy_state() -> Result<(), String> {
     let schema = SCHEMA_STORE.with_borrow(|r| *r.get());
     if schema != CURRENT_SCHEMA_VERSION {
         return Err(format!(
-            "stable schema {schema} is not {CURRENT_SCHEMA_VERSION}; upgrade through 0.11 first"
+            "stable schema {schema} is not {CURRENT_SCHEMA_VERSION}; upgrade through 0.11.0 first (see the COSE upgrade guide)"
         ));
     }
     let legacy_settings = retired_map_len::<SettingPathKey, _>(
@@ -240,18 +245,15 @@ pub(crate) fn ensure_no_legacy_state() -> Result<(), String> {
     );
     if legacy_settings > 0 {
         return Err(format!(
-            "{legacy_settings} legacy settings remain; run admin_migrate_legacy_settings on 0.11 first"
+            "{legacy_settings} legacy settings remain; run admin_migrate_legacy_settings on 0.11.0 first"
         ));
     }
-    let legacy_namespaces = NAMESPACES_STORE.with_borrow(|r| {
+    let has_legacy_namespace = NAMESPACES_STORE.with_borrow(|r| {
         r.iter()
-            .filter(|entry| entry.value().acl_version < ACL_VERSION)
-            .count()
+            .any(|entry| entry.value().acl_version < ACL_VERSION)
     });
-    if legacy_namespaces > 0 {
-        return Err(format!(
-            "{legacy_namespaces} namespaces still embed their members; run admin_migrate_legacy_namespace_acls_page on 0.11 first"
-        ));
+    if has_legacy_namespace {
+        return Err("namespace members still need migration; run admin_migrate_legacy_namespace_acls on 0.11.0 first".into());
     }
     Ok(())
 }

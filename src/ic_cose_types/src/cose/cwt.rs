@@ -25,43 +25,23 @@ pub const SCOPE_NAME: Label = Label::Int(iana::CWTClaimScope);
 /// * Checks not-before time (nbf) with 5-minute clock skew
 pub fn cwt_from(data: &[u8], now_sec: i64) -> Result<ClaimsSet, String> {
     let claims = ClaimsSet::from_slice(data).map_err(|err| format!("invalid claims: {}", err))?;
+    let now = i128::from(now_sec);
     if let Some(exp) = claims.expiration {
-        if compare_timestamp(exp, i128::from(now_sec) - i128::from(CLOCK_SKEW)) == Ordering::Less {
+        if exp.compare(NumericDate::Integer(now - i128::from(CLOCK_SKEW)))
+            != Some(Ordering::Greater)
+        {
             return Err("token expired".to_string());
         }
     }
     if let Some(nbf) = claims.not_before {
-        if compare_timestamp(nbf, i128::from(now_sec) + i128::from(CLOCK_SKEW)) == Ordering::Greater
+        if nbf.compare(NumericDate::Integer(now + i128::from(CLOCK_SKEW)))
+            == Some(Ordering::Greater)
         {
             return Err("token not yet valid".to_string());
         }
     }
 
     Ok(claims)
-}
-
-fn compare_timestamp(ts: NumericDate, seconds: i128) -> Ordering {
-    match ts {
-        NumericDate::Integer(value) => value.cmp(&seconds),
-        NumericDate::Float(value) => {
-            // NumericDate deserialization rejects non-finite values. Compare without
-            // converting `seconds` to f64, which would lose precision near i128 bounds.
-            if value >= i128::MAX as f64 {
-                return Ordering::Greater;
-            }
-            if value < i128::MIN as f64 {
-                return Ordering::Less;
-            }
-
-            let truncated = value as i128;
-            match truncated.cmp(&seconds) {
-                Ordering::Equal if value == truncated as f64 => Ordering::Equal,
-                Ordering::Equal if value.is_sign_negative() => Ordering::Less,
-                Ordering::Equal => Ordering::Greater,
-                ordering => ordering,
-            }
-        }
-    }
 }
 
 /// Extracts scope claim from CWT claims set.
@@ -116,6 +96,11 @@ mod test {
         .to_vec()
         .unwrap();
         assert_eq!(cwt_from(&expired, 2_000).unwrap_err(), "token expired");
+        assert!(cwt_from(&expired, 1_000 + CLOCK_SKEW - 1).is_ok());
+        assert_eq!(
+            cwt_from(&expired, 1_000 + CLOCK_SKEW).unwrap_err(),
+            "token expired"
+        );
 
         let not_yet_valid = ClaimsSet {
             not_before: Some(2_000_u64.into()),
@@ -127,6 +112,7 @@ mod test {
             cwt_from(&not_yet_valid, 1_000).unwrap_err(),
             "token not yet valid"
         );
+        assert!(cwt_from(&not_yet_valid, 2_000 - CLOCK_SKEW).is_ok());
 
         let valid_exp = ClaimsSet {
             expiration: Some(2_000_u64.into()),

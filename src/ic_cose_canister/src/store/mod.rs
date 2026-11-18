@@ -53,7 +53,7 @@ const MAX_NAMESPACE_ROLE_PRINCIPALS: usize = 4_000;
 const MAX_NAMESPACE_FIXED_DELEGATORS: usize = 5_000;
 const MAX_SIGNATURE_INTENTS: u64 = 4_096;
 /// Namespace members live in the ACL stores. Version 0 marked records whose
-/// members were still embedded; 0.11 migrated them and this version refuses
+/// members were still embedded. This version refuses
 /// to start while any remain.
 const ACL_VERSION: u8 = 1;
 

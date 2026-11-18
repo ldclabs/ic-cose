@@ -15,7 +15,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-ic_cose_types = { path = "../ic_cose_types", version = "0.11" }
+ic_cose_types = { path = "../ic_cose_types", version = "0.12.0" }
 candid.workspace = true
 futures = { workspace = true }
 flate2.workspace = true
@@ -28,6 +28,8 @@ serde_bytes = { workspace = true }
 ic-cdk = { workspace = true }
 ic-cdk-management-canister = { workspace = true }
 ic-stable-structures = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 ic-dummy-getrandom-for-wasm = { workspace = true }
 
 [target.'cfg(target_arch = "wasm64")'.dependencies]

@@ -238,11 +238,6 @@ pub fn next_version_metadata(
     name: &str,
     prev_hash: ByteArray<32>,
 ) -> Result<(ByteArray<32>, WasmMetadata), String> {
-    let hash = next_version_hash(name, prev_hash)?;
-    Ok((hash, get_metadata(&hash)?))
-}
-
-fn next_version_hash(name: &str, prev_hash: ByteArray<32>) -> Result<ByteArray<32>, String> {
     ic_cose_types::validate_str(name)?;
     let hash = RELEASE_PATH_STORE
         .with_borrow(|r| r.get(&ReleaseKey(name.to_string(), prev_hash)))
@@ -258,7 +253,7 @@ fn next_version_hash(name: &str, prev_hash: ByteArray<32>) -> Result<ByteArray<3
             name
         ));
     }
-    Ok(hash)
+    Ok((hash, metadata))
 }
 
 pub fn add_log(log: DeployLog) -> Result<u64, String> {
@@ -300,12 +295,8 @@ pub fn get_deployed_page(prev: Option<Principal>, take: usize) -> Vec<Deployment
                 .range((lower, std::ops::Bound::Unbounded))
                 .filter_map(|entry| {
                     let deployment = entry.value();
-                    logs.get(deployment.log_id).map(|log| {
-                        let mut info = deployment_info_with_args(deployment.log_id, log);
-                        info.args = None;
-                        info.args_hash = None;
-                        info
-                    })
+                    logs.get(deployment.log_id)
+                        .map(|log| deployment_info(deployment.log_id, log, false))
                 })
                 .take(take)
                 .collect()
@@ -329,21 +320,28 @@ pub fn deployment_logs(name: &str, prev: Option<u64>, take: usize) -> Vec<Deploy
                 .take(take)
                 .filter_map(|entry| {
                     let id = entry.value();
-                    logs.get(id).map(|log| deployment_info_with_args(id, log))
+                    logs.get(id).map(|log| deployment_info(id, log, true))
                 })
                 .collect()
         })
     })
 }
 
-fn deployment_info_with_args(log_id: u64, log: DeployLog) -> DeploymentInfo {
-    let legacy_args_hash = (!log.args.is_empty()).then(|| ByteArray::from(sha256(&log.args)));
+fn deployment_info(log_id: u64, log: DeployLog, with_args: bool) -> DeploymentInfo {
     let args_size = if log.args_size == 0 {
         log.args.len() as u64
     } else {
         log.args_size
     };
-    let args = (!log.args.is_empty() && log.args.len() <= 8 * 1024).then_some(log.args);
+    let (args, args_hash) = if with_args {
+        let hash = log
+            .args_hash
+            .or_else(|| (!log.args.is_empty()).then(|| ByteArray::from(sha256(&log.args))));
+        let args = (!log.args.is_empty() && log.args.len() <= 8 * 1024).then_some(log.args);
+        (args, hash)
+    } else {
+        (None, None)
+    };
     DeploymentInfo {
         log_id,
         name: log.name,
@@ -353,7 +351,7 @@ fn deployment_info_with_args(log_id: u64, log: DeployLog) -> DeploymentInfo {
         wasm_hash: log.wasm_hash,
         module_hash: log.module_hash,
         args,
-        args_hash: log.args_hash.or(legacy_args_hash),
+        args_hash,
         args_size,
         error: log.error,
     }

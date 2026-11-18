@@ -17,7 +17,7 @@ For detailed documentation, please visit: https://docs.rs/ic_cose
 
 Copyright © 2024-2025 [LDC Labs](https://github.com/ldclabs).
 
-Licensed under the MIT License. See [LICENSE](../../LICENSE-MIT) for details.
+Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE).
 
 ## Client verification and pagination
 

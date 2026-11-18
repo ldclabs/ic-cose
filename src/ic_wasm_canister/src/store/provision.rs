@@ -796,12 +796,6 @@ pub fn begin_install(
         ));
     }
 
-    wasm::get_metadata(&entry.template.artifact_hash).map_err(|_| {
-        format!(
-            "NotFound: artifact {} not found",
-            hex::encode(entry.template.artifact_hash.as_ref())
-        )
-    })?;
     let attempt = existing
         .attempt
         .checked_add(1)
@@ -827,76 +821,8 @@ pub fn begin_install(
         canister: req.canister,
         artifact_hash: entry.template.artifact_hash,
         expected_module_hash: entry.template.expected_module_hash,
-        controllers: entry.template.settings.controllers.clone(),
+        controllers: entry.template.settings.controllers,
     })
-}
-
-fn finish_install_state(
-    request_id: &ByteArray<32>,
-    attempt: u64,
-    module_hash: ByteArray<32>,
-    now_ms: u64,
-) -> Result<ProvisionReceipt, String> {
-    let preview = REQUEST_STORE
-        .with_borrow(|r| r.get(request_id))
-        .ok_or_else(|| "NotFound: request not found".to_string())?;
-    if let Some(id) = preview.template_id.as_ref() {
-        let template = TEMPLATE_STORE
-            .with_borrow(|r| r.get(id))
-            .ok_or_else(|| format!("NotFound: provision template {} not found", id))?;
-        if preview.stage != ProvisionStage::Installed
-            && (template.reserved == 0 || template.installed == u32::MAX)
-        {
-            return Err("template counters are inconsistent".to_string());
-        }
-    }
-    let (receipt, pooled) = REQUEST_STORE.with_borrow_mut(|r| {
-        let mut cur = r
-            .get(request_id)
-            .ok_or_else(|| "NotFound: request not found".to_string())?;
-        if cur.attempt != attempt {
-            return Err("stale install attempt callback".to_string());
-        }
-        if cur.expected_module_hash != module_hash {
-            return Err("finish_install received an unexpected module hash".to_string());
-        }
-        if cur.stage == ProvisionStage::Installed {
-            return Ok((cur.into_receipt(*request_id), None));
-        }
-        if cur.stage != ProvisionStage::InstallPending {
-            return Err("request is not pending installation".to_string());
-        }
-        cur.stage = ProvisionStage::Installed;
-        cur.module_hash = Some(module_hash);
-        cur.error = None;
-        cur.updated_at = now_ms;
-        let pooled = cur.template_id.clone().map(|id| (id, cur.canister));
-        r.insert(**request_id, cur.clone());
-        Ok::<_, String>((cur.into_receipt(*request_id), pooled))
-    })?;
-
-    // an installed canister leaves the pool for good
-    if let Some((id, canister)) = pooled {
-        POOL_STORE.with_borrow_mut(|r| r.remove(&PoolKey(id.clone(), canister)));
-        with_template_mut(&id, |e| {
-            e.reserved -= 1;
-            e.installed += 1;
-            Ok(())
-        })?;
-    }
-    Ok(receipt)
-}
-
-#[cfg(test)]
-pub fn finish_install(
-    request_id: &ByteArray<32>,
-    attempt: u64,
-    module_hash: ByteArray<32>,
-    now_ms: u64,
-) -> Result<ProvisionReceipt, String> {
-    let receipt = finish_install_state(request_id, attempt, module_hash, now_ms)?;
-    state::release_operation(receipt.canister, request_id, attempt);
-    Ok(receipt)
 }
 
 pub fn commit_install_success(
@@ -912,18 +838,16 @@ pub fn commit_install_success(
     if current.args_hash != Some(ByteArray::from(sha256(args))) {
         return Err("install arguments do not match the request".to_string());
     }
-    commit_install_record(request_id, attempt, module_hash, now_ms)
+    commit_install_record(request_id, current, attempt, module_hash, now_ms)
 }
 
 fn commit_install_record(
     request_id: &ByteArray<32>,
+    mut current: ProvisionRequest,
     attempt: u64,
     module_hash: ByteArray<32>,
     now_ms: u64,
 ) -> Result<ProvisionReceipt, String> {
-    let current = REQUEST_STORE
-        .with_borrow(|r| r.get(request_id))
-        .ok_or_else(|| "NotFound: request not found".to_string())?;
     if current.attempt != attempt || current.stage != ProvisionStage::InstallPending {
         return Err("stale install attempt callback".to_string());
     }
@@ -931,7 +855,21 @@ fn commit_install_record(
         return Err("installed module hash does not match the request".to_string());
     }
     state::ensure_not_forgotten(&current.canister)?;
-    let log = DeployLog {
+    // Check the reservation before recording a successful deployment.
+    let pool_update = if let Some(id) = &current.template_id {
+        let mut template = TEMPLATE_STORE
+            .with_borrow(|store| store.get(id))
+            .ok_or_else(|| format!("NotFound: provision template {id} not found"))?;
+        if template.reserved == 0 || template.installed == u32::MAX {
+            return Err("template counters are inconsistent".to_string());
+        }
+        template.reserved -= 1;
+        template.installed += 1;
+        Some((id.clone(), template))
+    } else {
+        None
+    };
+    wasm::commit_deployment(DeployLog {
         name: current.wasm_name.clone(),
         deploy_at: now_ms,
         canister: current.canister,
@@ -942,20 +880,18 @@ fn commit_install_record(
         args_hash: current.args_hash,
         args_size: current.args_size,
         error: None,
-    };
-    let log_id = wasm::add_log(log)?;
-    let receipt = finish_install_state(request_id, attempt, module_hash, now_ms)?;
-    state::record_deployment(
-        current.canister,
-        DeploymentIndex {
-            log_id,
-            artifact_hash: current.artifact_hash,
-            module_hash,
-            wasm_name: current.wasm_name,
-        },
-    );
+    })?;
+    if let Some((id, template)) = pool_update {
+        POOL_STORE.with_borrow_mut(|store| store.remove(&PoolKey(id.clone(), current.canister)));
+        TEMPLATE_STORE.with_borrow_mut(|store| store.insert(id, template));
+    }
+    current.stage = ProvisionStage::Installed;
+    current.module_hash = Some(module_hash);
+    current.error = None;
+    current.updated_at = now_ms;
+    REQUEST_STORE.with_borrow_mut(|store| store.insert(**request_id, current.clone()));
     state::release_operation(current.canister, request_id, attempt);
-    Ok(receipt)
+    Ok(current.into_receipt(*request_id))
 }
 
 pub fn repair_installed_receipt(
@@ -992,7 +928,7 @@ pub fn fail_install(request_id: &ByteArray<32>, attempt: u64, error: String, now
     REQUEST_STORE.with_borrow_mut(|r| {
         if let Some(mut cur) = r.get(request_id) {
             canister = Some(cur.canister);
-            if cur.attempt == attempt && cur.stage != ProvisionStage::Installed {
+            if cur.attempt == attempt && cur.stage == ProvisionStage::InstallPending {
                 cur.stage = ProvisionStage::Failed;
                 cur.error = Some(error);
                 cur.updated_at = now_ms;
@@ -1066,7 +1002,8 @@ pub fn finish_reconcile(
         assert_controllers(actual_controllers, &expected)?;
     }
     if actual_module == Some(current.expected_module_hash) {
-        return commit_install_record(request_id, attempt, current.expected_module_hash, now_ms);
+        let module_hash = current.expected_module_hash;
+        return commit_install_record(request_id, current, attempt, module_hash, now_ms);
     }
     let unchanged = if current.template_id.is_some() {
         actual_module.is_none()
@@ -1383,8 +1320,6 @@ pub fn assert_controllers(actual: &[Principal], expected: &[Principal]) -> Resul
 
 /// Largest chunk one ingress message may stage.
 pub const MAX_CHUNK_BYTES: usize = 1024 * 1024;
-/// Largest artifact that may be assembled from staged chunks.
-pub const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 /// Chunks one uploader may keep staged. With [`MAX_CHUNK_BYTES`] this bounds
 /// staged bytes per uploader to [`MAX_ARTIFACT_BYTES`]; without it, staging
 /// and never committing would grow stable memory without limit.

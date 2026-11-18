@@ -4,13 +4,16 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "tsc --noEmit --strict --target es2022 --module nodenext declarations/*/index.d.ts && node --test test/*.test.js"
   },
   "author": "",
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "@dfinity/vetkeys": "^0.1.0",
-    "@icp-sdk/core": "^6.1.0"
+    "@icp-sdk/core": "^6.1.0",
+    "@icp-sdk/vetkeys": "^0.7.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
   }
 }

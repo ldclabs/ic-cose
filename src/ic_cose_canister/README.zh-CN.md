@@ -46,7 +46,7 @@
 | JavaScript / TypeScript 绑定 | [生成目录](../declarations/ic_cose_canister)，用 `make bindings` 重新生成 |
 | Rust SDK                     | [ic_cose](../ic_cose)，核心接口为 `client::CoseSDK`，实现为 `client::Client`              |
 | Rust 数据类型与 COSE 工具    | [ic_cose_types](../ic_cose_types)                                                         |
-| VetKeys 示例                 | [Rust 示例](../ic_cose/examples/vetkeys.rs)、[前端示例](../../examples/vetkeys)           |
+| VetKeys 示例                 | [Rust 示例](../ic_cose/examples/vetkeys.rs)、[Node.js 示例](../../examples/vetkeys)           |
 | 仓库原有演示实例             | `53cyg-yyaaa-aaaap-ahpua-cai`，仅作探索入口，不保证版本或可用性                           |
 
 对接需要确定网络 host、canister ID、调用身份和 namespace。调用身份决定 `caller`；它也决定 `subject = null` 时访问哪一个配置。
@@ -66,7 +66,7 @@
 
 配置与命名空间的 `created_at`、`updated_at`、`archived_at` 是 Unix **毫秒**；delegation 的 `expiration` 是 Unix **纳秒**；CWT 时间声明是 Unix **秒**。
 
-`query` 通常用于读取；`update` 需要等待执行完成。服务端特别建议对 `setting_get` 使用 update 调用，以使读取经过共识；Rust SDK 的 `setting_get` 当前仍使用 query，需要该保证时应显式走 `canister_update`。`get_delegation` 依赖 query 的数据证书，必须按 query 调用。
+`query` 通常用于读取；`update` 需要等待执行完成。Rust SDK 的 `setting_get` 使用 query，需要共识时调用 `setting_get_consensus`。`get_delegation` 依赖 query 的数据证书，必须按 query 调用。
 
 ## 2. 部署与最小调用流程
 
@@ -387,7 +387,7 @@ Canister 保存字节，不替客户端自动加密明文。常用信封加密�
 | `vetkd_public_key`    | update | `(SettingPath) → blob`，派生公钥                |
 | `vetkd_encrypted_key` | update | `(SettingPath, blob) → blob`，传输加密的 VetKey |
 
-两者都要求非匿名，且受 `allowed_apis` 控制。公钥接口要求可读 namespace；加密密钥接口检查 KEK 权限。仅有 reader 权限者可能能获取加密密钥却不能调用公钥接口，需要由授权方提供相应公钥。
+两者都要求非匿名，且受 `allowed_apis` 控制。持有该路径 KEK 权限的调用者可以获取公钥和加密 VetKey。Manager、auditor，以及非归档 namespace 的 user 也可请求公钥。公开可见性本身不授予 VetKD 权限。
 
 客户端流程：
 
@@ -467,7 +467,7 @@ Scope 随角色变化：manager 为 `Namespace.*:<ns>`；auditor 为 `Namespace.
 | `admin_recover_namespace_managers`                     | update | `(text, vec principal) → ()`                          | Controller / governance；仅限 manager 已为空     |
 | `admin_clear_low_wasm_memory`                          | update | `() → ()`                                             | Controller / governance；确认恢复后清除保护状态  |
 
-`admin_list_namespace` 按 namespace 名称排序，`prev` 是排除式游标；`take` 默认 10，最大 100。下一页传上一页最后一个 name。Controller / governance 可直接列举；全局 auditor 也可读取。
+`admin_list_namespace` 按 namespace 名称的字典序降序排列，`prev` 是排除式游标；`take` 默认 10，最大 100。下一页传上一页最后一个 name。Controller / governance 可直接列举；全局 auditor 也可读取。
 
 `allowed_apis` **为空表示全部允许**；非空时只允许集合中精确匹配的方法名。这是业务 update 白名单，覆盖 namespace / setting 更新、普通签名、密钥获取、CWT、delegator 更新和 delegation 签发，以及 `admin_create_namespace`。Query、管理角色 / 白名单接口和 validate 接口不受它限制。由于空集合表示全部允许，`admin_remove_allowed_apis` 及其 validate 接口会拒绝把非空集合移除为空的操作。
 
@@ -492,7 +492,9 @@ Allowed API 校验目前不检查方法名是否真实存在。
 
 升级接收 `opt variant { Upgrade = record { ... } }`，也允许 `null` 仅恢复状态。可选字段为 `name`、`subnet_size`、`freezing_threshold`、`governance_canister`、`vetkd_key_name`、`clear_governance_canister`、`vetkd_context_version`。空选项保留旧值；清除治理身份必须显式传 `clear_governance_canister = opt true`，且不能同时设置新 governance。ECDSA / Schnorr key name 不在升级参数中。
 
-Namespace、setting、ACL、历史 payload 和短期 canister-signature intent 使用 stable storage，升级保存 / 恢复全局状态及 certified root。自 0.12 起移除了旧单体存储及其迁移：stable schema 低于 v2、仍有旧 setting 记录或仍有 namespace 内嵌成员时，升级会 trap 并回滚。此类部署需先升级到 0.11，并在其上运行 `admin_migrate_legacy_settings` 与 `admin_migrate_legacy_namespace_acls_page` 直至迁移完毕。若公钥或内部 IV 缺失，升级后会持续退避重试；不会覆盖已经存在的 IV。更换 VetKD key name 或 context version 前需要处理旧密文兼容；reinstall 不能当作普通升级使用。
+升级会保留 stable storage 中的 namespace、setting、ACL、历史 payload 和有效的 delegation intent。自 v0.11.1 起，升级要求 schema 为 v2、旧 setting 已拆分、namespace 成员已迁入独立 ACL。迁移未完成时，升级会回滚。
+
+有旧数据的部署，请先升级到 v0.11.0。如果 namespace 仍保存在 v2 之前的单体存储中，在该版本的 `Upgrade` 参数里传入 `migrate_legacy_namespaces = opt true`。分别调用 `admin_migrate_legacy_settings` 和 `admin_migrate_legacy_namespace_acls`，每批处理 1–100 条，直到两者各自返回 0。完成后即可升级到当前版本。更换 VetKD key name 或 context version 会改变解密旧密文所用的密钥。
 
 wasm32 与 wasm64 均使用真实 IC stable memory；wasm64 显式适配稳定存储，避免依赖的默认内存模拟后端。两种 Wasm 架构都会使用 IC 时间并更新 canister-signature 的认证根，宿主单元测试才使用模拟后端。
 

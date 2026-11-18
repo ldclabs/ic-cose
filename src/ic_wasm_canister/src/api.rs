@@ -35,7 +35,6 @@ fn get_next_wasm_version(
     name: String,
     previous_module_hash: ByteArray<32>,
 ) -> Result<WasmMetadata, String> {
-    ic_cose_types::validate_str(&name)?;
     store::wasm::next_version_metadata(&name, previous_module_hash).map(|(_, metadata)| metadata)
 }
 

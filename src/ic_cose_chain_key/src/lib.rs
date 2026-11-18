@@ -4,9 +4,10 @@
 //! budgets. Estimate a fixed call, persist its execution intent, then execute
 //! it once. Unknown outcomes must not be retried as a new operation.
 use candid::CandidType;
-// Chain-key helpers never obtain entropy synchronously on a canister.
 use ic_cdk::call::{CallErrorExt, CallFailed, RejectCode};
 use ic_cdk_management_canister as mgmt;
+// Link the getrandom 0.2 backend on wasm32. Chain-key calls use no OS entropy.
+#[cfg(target_arch = "wasm32")]
 use ic_dummy_getrandom_for_wasm as _;
 use serde::{Deserialize, Serialize};
 

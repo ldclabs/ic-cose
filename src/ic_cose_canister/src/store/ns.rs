@@ -1022,7 +1022,7 @@ pub fn list_namespaces(prev: Option<String>, take: usize) -> Vec<NamespaceInfo> 
         let upper = prev.map_or(ops::Bound::Unbounded, ops::Bound::Excluded);
         let mut res = Vec::with_capacity(take);
         let mut estimated_bytes = 0usize;
-        for e in r.range((ops::Bound::Unbounded, upper)).rev() {
+        for e in r.range((ops::Bound::Unbounded, upper)).rev().take(take) {
             let value = e.value();
             let item_bytes = value.info_size_hint();
             if !res.is_empty()
@@ -1032,9 +1032,6 @@ pub fn list_namespaces(prev: Option<String>, take: usize) -> Vec<NamespaceInfo> 
             }
             estimated_bytes = estimated_bytes.saturating_add(item_bytes);
             res.push(namespace_info_bounded(e.key().clone(), &value));
-            if res.len() >= take {
-                break;
-            }
         }
         res
     })

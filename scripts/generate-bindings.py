@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
 """Generate both canister bindings and synchronize the runnable examples."""
+import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
+CANISTERS = ("ic_cose_canister", "ic_wasm_canister")
 
 def normalize(path):
     path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
 
-for name in ("ic_cose_canister", "ic_wasm_canister"):
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--extract", action="store_true", help="extract Candid from the release Wasm modules first")
+if parser.parse_args().extract:
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT
+    )
+    release = Path(json.loads(metadata)["target_directory"]) / "wasm32-unknown-unknown/release"
+    # Extract both interfaces before replacing either checked-in file.
+    interfaces = {
+        name: subprocess.check_output(["candid-extractor", release / f"{name}.wasm"], text=True)
+        for name in CANISTERS
+    }
+    for name, interface in interfaces.items():
+        (ROOT / "src" / name / f"{name}.did").write_text(interface)
+
+for name in CANISTERS:
     normalize(ROOT / "src" / name / f"{name}.did")
 subprocess.run(["dfx", "generate"], cwd=ROOT, check=True)
-for name in ("ic_cose_canister", "ic_wasm_canister"):
+for name in CANISTERS:
     directory = ROOT / "src/declarations" / name
     # Keep network policy in the maintained factory; generated wrappers must
     # never replace the root key of a caller-supplied agent.
@@ -20,7 +38,14 @@ for name in ("ic_cose_canister", "ic_wasm_canister"):
 import {{ createActorWithInterface }} from "../actor.js";
 import {{ idlFactory }} from "./{name}.did.js";
 export {{ idlFactory }} from "./{name}.did.js";
-export const canisterId = process.env.CANISTER_ID_{name.upper()};
+// Keep the literal lookup for bundlers that substitute DFX environment variables.
+export const canisterId = (() => {{
+  try {{
+    return process.env.CANISTER_ID_{name.upper()};
+  }} catch {{
+    return undefined;
+  }}
+}})();
 export const createActor = (canisterId, options = {{}}) =>
   createActorWithInterface(canisterId, idlFactory, options);
 ''')
@@ -28,7 +53,7 @@ export const createActor = (canisterId, options = {{}}) =>
 import type {{ ActorSubclass, ActorConfig, Agent, HttpAgentOptions }} from "@icp-sdk/core/agent";
 import type {{ Principal }} from "@icp-sdk/core/principal";
 import type {{ IDL }} from "@icp-sdk/core/candid";
-import type {{ _SERVICE }} from "./{name}.did";
+import type {{ _SERVICE }} from "./{name}.did.js";
 export declare const idlFactory: IDL.InterfaceFactory;
 export declare const canisterId: string | undefined;
 export interface CreateActorOptions {{

@@ -3,18 +3,32 @@ on:
   push:
     tags:
       - 'v*'
+permissions:
+  contents: read
 jobs:
-  test:
+  checks:
+    uses: ./.github/workflows/test.yml
+
+  publish-crates:
+    needs: checks
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: katyo/publish-crates@v2
+        with:
+          registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          ignore-unpublished-changes: true
+
+  release-wasm:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
-    # - uses: dfinity/setup-dfx@main
     - name: Build canisters
       run: |
-        cargo fmt --all -- --check
-        cargo clippy --workspace --all-targets --all-features -- -D warnings
-        cargo test --workspace --all-features
         rustup target add wasm32-unknown-unknown
         cargo install ic-wasm --version 0.11.1 --locked
         BINARYEN_VERSION="version_131"
@@ -29,14 +43,14 @@ jobs:
         ic-wasm --version
         "$WASM_OPT" --version
         mkdir out
-        RUSTFLAGS="--cfg=getrandom_backend=\"custom\"" cargo build --target wasm32-unknown-unknown --release --locked -p ic_cose_canister -p ic_wasm_canister
+        make build-wasm
         for CAN in ic_cose_canister ic_wasm_canister
         do
           cp "target/wasm32-unknown-unknown/release/$CAN.wasm" out/
           cp "src/$CAN/$CAN.did" "out/$CAN.did"
           WASM="out/$CAN.wasm"
-          ic-wasm $WASM -o $WASM metadata candid:service -f "out/$CAN.did" -v public
-          ic-wasm $WASM -o $WASM shrink
+          ic-wasm "$WASM" -o "$WASM" metadata candid:service -f "out/$CAN.did" -v public
+          ic-wasm "$WASM" -o "$WASM" shrink
           "$WASM_OPT" \
             -O3 \
             --enable-mutable-globals \
@@ -51,9 +65,9 @@ jobs:
             --inline-functions-with-loops \
             "$WASM" -o "$WASM.optimized"
           mv "$WASM.optimized" "$WASM"
-          gzip -n $WASM
+          gzip -n "$WASM"
           SHA256="$(sha256sum < "out/$CAN.wasm.gz" | sed 's/ .*$//g')"
-          echo $SHA256 > "out/$CAN.wasm.gz.$SHA256.txt"
+          echo "$SHA256" > "out/$CAN.wasm.gz.$SHA256.txt"
         done
         ls -lah out
     - name: Release

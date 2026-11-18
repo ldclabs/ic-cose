@@ -104,19 +104,7 @@ pub fn cose_decrypt0(
     secret: &[u8; 32],
     aad: &[u8],
 ) -> Result<Vec<u8>, String> {
-    // decrypt in place: the item was just decoded here and is not shared, so
-    // there is no need to clone the ciphertext again.
-    let mut e0 = try_decode_encrypt0(payload)?;
-    decrypt_in(&mut e0, secret, aad)
-}
-
-fn decrypt_in(item: &mut CoseEncrypt0, secret: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
-    if item.is_ciphertext_detached() {
-        return Err("missing ciphertext".to_string());
-    }
-    item.decrypt(&Aes256GcmCose { secret }, Some(aad))
-        .map(|payload| payload.to_vec())
-        .map_err(cose_error)
+    decrypt(&try_decode_encrypt0(payload)?, secret, aad)
 }
 
 /// Decrypts a COSE_Encrypt0 structure using AES-256-GCM.
@@ -129,7 +117,21 @@ fn decrypt_in(item: &mut CoseEncrypt0, secret: &[u8; 32], aad: &[u8]) -> Result<
 /// # Returns
 /// Result containing the decrypted plaintext or error message
 pub fn decrypt(item: &CoseEncrypt0, secret: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
-    decrypt_in(&mut item.clone(), secret, aad)
+    if item.is_ciphertext_detached() {
+        return Err("missing ciphertext".to_string());
+    }
+    let cipher = Aes256GcmCose { secret };
+    let context = item
+        .prepare_decryption(
+            cipher.alg(),
+            cipher.nonce_size(),
+            cipher.base_iv(),
+            Some(aad),
+        )
+        .map_err(cose_error)?;
+    cipher
+        .decrypt(&context.nonce, item.ciphertext(), &context.aad)
+        .map_err(cose_error)
 }
 
 #[cfg(test)]
@@ -146,6 +148,8 @@ mod test {
         let encrypted =
             cose_encrypt0(payload, &secret, aad, &nonce, Some(b"kid".to_vec())).unwrap();
         assert_eq!(cose_decrypt0(&encrypted, &secret, aad).unwrap(), payload);
+        let untagged = encrypted.strip_prefix(&ENCRYPT0_TAG).unwrap();
+        assert_eq!(cose_decrypt0(untagged, &secret, aad).unwrap(), payload);
         assert!(cose_decrypt0(&encrypted, &secret, b"wrong aad").is_err());
     }
 
