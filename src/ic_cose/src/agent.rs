@@ -7,9 +7,13 @@ pub(crate) fn agent_config(
     identity: Arc<dyn Identity>,
     dynamic_routing: bool,
 ) -> Result<AgentConfig, String> {
-    let url = Url::parse(host).map_err(|err| format!("invalid replica URL: {err}"))?;
+    let mut url = Url::parse(host).map_err(|err| format!("invalid replica URL: {err}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("replica URL must use HTTP or HTTPS".into());
+    }
+    // ic-agent joins relative API paths against this gateway directory.
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
     }
     let mut config = AgentConfig::default();
     // ic-agent's dynamic router requires a bare HTTPS domain. Use the supplied

@@ -892,12 +892,14 @@ mod tests {
     #[derive(Debug)]
     struct StaticHttpService {
         responses: Mutex<VecDeque<(StatusCode, &'static str, Vec<u8>)>>,
+        request_paths: Mutex<Vec<String>>,
     }
 
     impl StaticHttpService {
         fn new(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Arc<Self> {
             Arc::new(Self {
                 responses: Mutex::new(VecDeque::from([(status, content_type, body)])),
+                request_paths: Mutex::default(),
             })
         }
     }
@@ -910,7 +912,11 @@ mod tests {
             _max_retries: usize,
             _size_limit: Option<usize>,
         ) -> Result<Response<Bytes>, AgentError> {
-            let _ = req()?;
+            let request = req()?;
+            self.request_paths
+                .lock()
+                .unwrap()
+                .push(request.uri().path().to_owned());
             let (status, content_type, body) = self.responses.lock().unwrap().pop_front().unwrap();
             Ok(Response::builder()
                 .status(status)
@@ -933,6 +939,25 @@ mod tests {
                 .build()
                 .unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn status_requests_preserve_the_gateway_path_prefix() {
+        for prefix in ["/tenant%20one/proxy", "/tenant%20one/proxy/"] {
+            let service = StaticHttpService::new(StatusCode::OK, "application/cbor", vec![0xa0]);
+            let mut config = crate::agent::agent_config(
+                &format!("https://gateway.example{prefix}"),
+                Arc::new(ic_agent::identity::AnonymousIdentity),
+                true,
+            )
+            .unwrap();
+            config.http_service = Some(service.clone());
+            Agent::new(config).unwrap().status().await.unwrap();
+            assert_eq!(
+                service.request_paths.lock().unwrap().as_slice(),
+                ["/tenant%20one/proxy/api/v2/status"]
+            );
+        }
     }
 
     #[tokio::test]

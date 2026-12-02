@@ -2,6 +2,7 @@
 //! POCKET_IC_BIN=/path/to/pocket-ic-16 cargo test -p ic_wasm_canister
 //!   --test canister_runtime -- --ignored
 //! CANISTER_WASM_DIR may name an absolute or workspace-relative release directory.
+//! An explicit crate-relative directory is also accepted if the workspace path is missing.
 use candid::{utils::ArgumentEncoder, CandidType, Principal};
 use ed25519_dalek::{Signer, SigningKey};
 use ic_auth_types::{SignInResponse, SignedDelegation};
@@ -13,21 +14,52 @@ use ic_cose_types::{
 use pocket_ic::{PocketIc, PocketIcBuilder};
 use serde::de::DeserializeOwned;
 use serde_bytes::{ByteArray, ByteBuf};
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
+
+fn wasm_directory(crate_dir: &Path, configured: Option<&Path>) -> PathBuf {
+    let workspace = crate_dir.join("../..");
+    let Some(dir) = configured else {
+        return workspace.join("target/wasm32-unknown-unknown/release");
+    };
+    let workspace_build = workspace.join(dir);
+    let crate_build = crate_dir.join(dir);
+    if dir.is_relative() && !workspace_build.exists() && crate_build.is_dir() {
+        return crate_build;
+    }
+    workspace_build
+}
 
 fn wasm(name: &str) -> Vec<u8> {
-    let directory = std::env::var_os("CANISTER_WASM_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target/wasm32-unknown-unknown/release"));
-    let mut module = directory.join(format!("{name}.wasm"));
-    // Cargo runs integration tests in the crate directory, even when invoked
-    // from the workspace root. Also accept existing crate-relative paths.
-    if module.is_relative() && !module.is_file() {
-        module = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(module);
-    }
+    static DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| {
+        let configured = std::env::var_os("CANISTER_WASM_DIR").map(PathBuf::from);
+        wasm_directory(Path::new(env!("CARGO_MANIFEST_DIR")), configured.as_deref())
+    });
+    let module = DIRECTORY.join(format!("{name}.wasm"));
     std::fs::read(&module).unwrap_or_else(|err| panic!("cannot read {}: {err}", module.display()))
+}
+
+#[test]
+fn wasm_directory_prefers_the_workspace_even_for_an_incomplete_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let crate_dir = temp.path().join("src/ic_wasm_canister");
+    let release = Path::new("target/wasm32-unknown-unknown/release");
+    let crate_build = crate_dir.join(release);
+    let workspace_build = crate_dir.join("../..").join(release);
+    std::fs::create_dir_all(&crate_build).unwrap();
+    std::fs::write(crate_build.join("ic_cose_canister.wasm"), b"old").unwrap();
+
+    assert_eq!(wasm_directory(&crate_dir, None), workspace_build);
+    assert_eq!(wasm_directory(&crate_dir, Some(release)), crate_build);
+
+    std::fs::create_dir_all(&workspace_build).unwrap();
+    std::fs::write(workspace_build.join("ic_wasm_canister.wasm"), b"new").unwrap();
+    assert_eq!(wasm_directory(&crate_dir, Some(release)), workspace_build);
+    assert_eq!(wasm_directory(&crate_dir, Some(&crate_build)), crate_build);
 }
 
 fn replica() -> PocketIc {
